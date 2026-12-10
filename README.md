@@ -362,7 +362,21 @@ drupal:
   field_config_cardinality: true  # an instance may narrow its storage's cardinality (contrib module)
   baseline: drupal-baseline.yaml  # deep-merged over schemas/drupal-defaults-baseline.yaml, relative to this file
   type_map: drupal-types.yaml     # merged over schemas/drupal-type-map.yaml, relative to this file
+  top_level_fields:           # fields every new top-level paragraph type gets; also ignored like ignore_fields
+    field_wrapper_id:
+      label: ID
+      description: Creates an HTML anchor
+    field_wrapper_classes:
+      label: CSS classes
+  top_level_form_group:       # optional: the field_group that holds them on the new form display
+    name: group_advanced
+    label: Advanced
+    open: false
 ```
+
+**Fields on every top-level paragraph type.** Some sites put the same framework fields, for example an HTML anchor and extra CSS classes, on every paragraph type an editor adds to a page. `drupal.top_level_fields` lists them, field name => `label` and optional `description`. Each new top-level paragraph type that `fields-generate --target=drupal` creates gets an instance of each field: not required, not translatable, with the default widget of its storage type (`string_textfield` for a `string` storage), inside `drupal.top_level_form_group` when set, and under `hidden` on the view display. The storage must exist in the export. The kit never creates it: a missing storage is a `REFUSE` that names the field. An existing paragraph type gets nothing from the generator; `fields-lint-drupal` reports each top-level paragraph type that lacks a listed field, and you add the field in Drupal. A definition never declares these fields: the definition comparison and `fields-migrate` skip them, as they skip `ignore_fields`. A definition that declares one anyway keeps its own field.
+
+Top-level means the paragraph type a component resolves to: the root `drupal:` link, the snake_case convention, or a `drupal.bundle_aliases` entry. A nested type (the target of a `list`, a pinned `object` or a `flexible_content` layout) is not top-level. A type that is both a component and a layout of another component is top-level.
 
 **A project type map.** A paragraph field whose storage type is not in `schemas/drupal-type-map.yaml` stops `fields-migrate`, and `fields-generate` cannot create it. To map a contrib type without a kit release, set `drupal.type_map` to a YAML file. The path is relative to `definition-kit.yaml`. All three commands read it: `fields-migrate --drupal-config`, `fields-lint-drupal` and `fields-generate --target=drupal`. The error for an unknown storage type names this setting. The other way out is `drupal.ignore_fields`, which hides the field name on every bundle.
 

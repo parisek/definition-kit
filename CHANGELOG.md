@@ -8,6 +8,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 <!-- New entries go directly under this line. It is the anchor that keeps a branch's
      changelog edit from merging into a version that shipped without it. -->
 
+### Added
+
+- **Drupal: `drupal.top_level_fields` and `drupal.top_level_form_group` (#119).** A project lists
+  the fields that every new top-level paragraph type gets, for example an HTML anchor and extra CSS
+  classes, as field name => `label` and optional `description`. `fields-generate --target=drupal`
+  gives each new top-level paragraph type an instance of each field: not required, not translatable,
+  the default widget of the storage type, inside the optional form group, and hidden on the view
+  display. A nested paragraph type gets none. The storage must exist: the plan says `REFUSE` and
+  names the field when it does not, and the kit never creates it. An existing paragraph type gets
+  no `UPDATE`. `fields-lint-drupal` reports a top-level paragraph type that lacks a listed field as
+  drift. The definition comparison and `fields-migrate` skip these fields as they skip
+  `ignore_fields`, so a definition never declares them. An unknown key or a wrong value type in
+  either setting throws and names the file.
+
 ## [0.28.0] - 2026-11-10
 
 ### Added

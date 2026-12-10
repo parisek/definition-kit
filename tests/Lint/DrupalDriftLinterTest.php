@@ -327,4 +327,35 @@ final class DrupalDriftLinterTest extends TestCase
         // fixture) has no component in this test's small golden set either.
         self::assertSame(['contact', 'image_full', 'mixed_section', 'teaser'], $linter->unclaimedBundles());
     }
+
+    // ------------------------------------------------------- top-level fields
+
+    #[Test]
+    public function a_top_level_bundle_without_a_top_level_field_drifts_and_a_nested_one_does_not(): void
+    {
+        $settings = new DrupalSettings(
+            bundleAliases: ['html' => 'content'],
+            topLevelFields: ['field_wrapper_id' => ['label' => 'ID', 'description' => '']],
+        );
+
+        // card_list has the instance; its nested card_list_item does not, and is not asked to.
+        self::assertSame(DrupalDriftResult::OK, $this->linter($settings)->lint($this->golden('card-list'), 'card-list')->status);
+        // content and its alias html are both top-level, and neither has it.
+        self::assertSame([
+            'content: field_wrapper_id: drupal.top_level_fields lists this field, and the top-level paragraph type has no instance of it (add it in Drupal, or remove it from drupal.top_level_fields)',
+            'html: field_wrapper_id: drupal.top_level_fields lists this field, and the top-level paragraph type has no instance of it (add it in Drupal, or remove it from drupal.top_level_fields)',
+        ], array_values(array_filter(
+            $this->linter($settings)->lint($this->golden('content'), 'content')->findings,
+            static fn (string $f): bool => str_contains($f, 'field_wrapper_id'),
+        )));
+    }
+
+    #[Test]
+    public function a_top_level_field_is_not_reported_as_an_extra_drupal_field(): void
+    {
+        // No ignore_fields: top_level_fields alone keeps field_wrapper_id out of the definition comparison.
+        $settings = new DrupalSettings(topLevelFields: ['field_wrapper_id' => ['label' => 'ID', 'description' => '']]);
+
+        self::assertSame([], $this->linter($settings)->lint($this->golden('card-list'), 'card-list')->findings);
+    }
 }

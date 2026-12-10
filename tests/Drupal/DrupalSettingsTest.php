@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Parisek\DefinitionKit\Tests\Drupal;
 
 use Parisek\DefinitionKit\Drupal\DrupalSettings;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
@@ -176,5 +177,62 @@ final class DrupalSettingsTest extends TestCase
         $this->expectExceptionMessage('drupal.translation must be true or false');
 
         DrupalSettings::fromArray(['translation' => 'yes']);
+    }
+
+    // ------------------------------------------------------- top-level fields
+
+    #[Test]
+    public function top_level_fields_parse_and_count_as_ignored(): void
+    {
+        $settings = DrupalSettings::fromArray([
+            'top_level_fields' => [
+                'field_wrapper_id' => ['label' => 'ID', 'description' => 'Creates an HTML anchor'],
+                'field_wrapper_classes' => ['label' => 'CSS classes'],
+            ],
+            'top_level_form_group' => ['name' => 'group_advanced', 'label' => 'Advanced'],
+        ]);
+
+        self::assertSame([
+            'field_wrapper_id' => ['label' => 'ID', 'description' => 'Creates an HTML anchor'],
+            'field_wrapper_classes' => ['label' => 'CSS classes', 'description' => ''],
+        ], $settings->topLevelFields);
+        self::assertSame(['name' => 'group_advanced', 'label' => 'Advanced', 'open' => false], $settings->topLevelFormGroup);
+        self::assertTrue($settings->ignores('field_wrapper_classes'));
+        self::assertSame([], $settings->ignoreFields);
+    }
+
+    #[Test]
+    public function top_level_fields_default_to_none(): void
+    {
+        $settings = DrupalSettings::fromArray([]);
+
+        self::assertSame([], $settings->topLevelFields);
+        self::assertNull($settings->topLevelFormGroup);
+        self::assertFalse($settings->ignores('field_wrapper_id'));
+    }
+
+    /** @return iterable<string,array{0: array<string,mixed>, 1: string}> */
+    public static function invalidTopLevel(): iterable
+    {
+        yield 'a list, not a map' => [['top_level_fields' => ['field_wrapper_id']], 'drupal.top_level_fields must be a map'];
+        yield 'not a machine name' => [['top_level_fields' => ['Wrapper ID' => ['label' => 'ID']]], "'Wrapper ID' is not a field machine name"];
+        yield 'no label' => [['top_level_fields' => ['field_wrapper_id' => ['description' => 'x']]], 'label must be a non-empty string'];
+        yield 'an unknown entry key' => [['top_level_fields' => ['field_wrapper_id' => ['label' => 'ID', 'required' => true]]], 'Unknown key(s) in drupal.top_level_fields.field_wrapper_id: required'];
+        yield 'a non-string description' => [['top_level_fields' => ['field_wrapper_id' => ['label' => 'ID', 'description' => 1]]], 'description must be a string'];
+        yield 'a group without fields' => [['top_level_form_group' => ['name' => 'group_advanced', 'label' => 'Advanced']], 'needs drupal.top_level_fields'];
+        yield 'a group without a name' => [['top_level_fields' => ['field_wrapper_id' => ['label' => 'ID']], 'top_level_form_group' => ['label' => 'Advanced']], 'name must be a field_group machine name'];
+        yield 'a group with a non-boolean open' => [['top_level_fields' => ['field_wrapper_id' => ['label' => 'ID']], 'top_level_form_group' => ['name' => 'group_advanced', 'label' => 'Advanced', 'open' => 'no']], 'open must be true or false'];
+        yield 'an unknown group key' => [['top_level_fields' => ['field_wrapper_id' => ['label' => 'ID']], 'top_level_form_group' => ['name' => 'group_advanced', 'label' => 'Advanced', 'weight' => 3]], 'Unknown key(s) in drupal.top_level_form_group: weight'];
+    }
+
+    /** @param array<string,mixed> $section */
+    #[Test]
+    #[DataProvider('invalidTopLevel')]
+    public function an_invalid_top_level_setting_throws(array $section, string $message): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage($message);
+
+        DrupalSettings::fromArray($section);
     }
 }
