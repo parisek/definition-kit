@@ -19,6 +19,7 @@ final class FieldSpec
      * @param array<string,array{type: string, label: string, required: bool, options: array<string,string>|null, storage: string|null, settings: array<string,mixed>}>|null $parts
      *        the named parts of a double_field-like value, for a new storage and instance
      * @param array<string,mixed> $settings every key of the type's `settings_keys`: the definition's value, the default otherwise
+     * @param bool $topLevelField from `drupal.top_level_fields`, not from the definition: hidden on a new view display
      */
     public function __construct(
         public readonly string $bundle,
@@ -41,6 +42,7 @@ final class FieldSpec
         public readonly array $groups,
         public readonly ?array $parts = null,
         public readonly array $settings = [],
+        public readonly bool $topLevelField = false,
     ) {
     }
 

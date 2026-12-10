@@ -19,7 +19,10 @@ use Parisek\DefinitionKit\Support\StructuralType;
  * with it field by field. Compared, and only this:
  *
  *   - field set: a definition field with no Drupal field, a Drupal field with
- *     no definition field (minus `drupal.ignore_fields`);
+ *     no definition field (minus `drupal.ignore_fields` and
+ *     `drupal.top_level_fields`);
+ *   - a top-level bundle (one the component resolves to, never a nested
+ *     target) without a `drupal.top_level_fields` instance;
  *   - storage type, through {@see DrupalTypeMap};
  *   - cardinality: one value or several, and a fixed limit against `max:`;
  *   - the required flag;
@@ -91,10 +94,32 @@ final class DrupalDriftLinter
                 );
                 continue;
             }
+            $this->lintTopLevelFields($bundle, $findings);
             $this->lintBundle((array) ($definition['fields'] ?? []), $bundle, '', $findings, [$bundle]);
         }
 
         return DrupalDriftResult::compared($componentSlug, array_keys($bundles), $findings);
+    }
+
+    /**
+     * A top-level bundle lacks a field that `drupal.top_level_fields` lists.
+     * The generator adds those fields to a new bundle only, so an existing
+     * one gets them by hand, in Drupal.
+     *
+     * @param list<string> $findings
+     */
+    private function lintTopLevelFields(string $bundle, array &$findings): void
+    {
+        $present = $this->config->fields($bundle);
+        foreach (array_keys($this->settings->topLevelFields) as $machine) {
+            if (!isset($present[$machine])) {
+                $findings[] = sprintf(
+                    '%s: %s: drupal.top_level_fields lists this field, and the top-level paragraph type has no instance of it (add it in Drupal, or remove it from drupal.top_level_fields)',
+                    $bundle,
+                    $machine,
+                );
+            }
+        }
     }
 
     /**

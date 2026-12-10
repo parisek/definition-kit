@@ -9,8 +9,11 @@ use Parisek\DefinitionKit\Drupal\DrupalConfig;
 use Parisek\DefinitionKit\Drupal\DrupalSettings;
 use Parisek\DefinitionKit\Generator\Drupal\BundleSpecBuilder;
 use Parisek\DefinitionKit\Generator\Drupal\DrupalConfigPlanner;
+use Parisek\DefinitionKit\Generator\Drupal\DrupalConfigWriter;
 use Parisek\DefinitionKit\Generator\Drupal\Plan;
 use Parisek\DefinitionKit\Generator\Drupal\PlanEntry;
+use Parisek\DefinitionKit\Lint\DrupalDriftLinter;
+use Parisek\DefinitionKit\Lint\DrupalDriftResult;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Yaml\Yaml;
@@ -477,5 +480,154 @@ final class DrupalConfigPlannerTest extends TestCase
                 array_intersect_key(['sections' => 'sections', 'hero' => 'hero'], self::data($plan, 'field.field.node.page.field_paragraphs')['settings']['handler_settings']['target_bundles']),
             );
         }
+    }
+
+    // ------------------------------------------------------- top-level fields
+
+    private const TOP_LEVEL = [
+        'langcode' => 'cs',
+        'top_level_fields' => ['field_wrapper_id' => ['label' => 'ID', 'description' => 'Creates an HTML anchor']],
+        'top_level_form_group' => ['name' => 'group_advanced', 'label' => 'Advanced', 'open' => true],
+    ];
+
+    /** @return array<string,mixed> */
+    private static function faq(): array
+    {
+        return [
+            'name' => 'FAQ',
+            'category' => 'Block',
+            'drupal' => '/admin/structure/paragraphs_type/faq/fields',
+            'fields' => [
+                'title' => ['type' => 'text', 'label' => 'Title'],
+                'items' => ['type' => 'list', 'label' => 'Items', 'fields' => ['question' => ['type' => 'text', 'label' => 'Question']]],
+            ],
+        ];
+    }
+
+    #[Test]
+    public function a_new_top_level_bundle_gets_the_top_level_fields_and_its_nested_bundle_does_not(): void
+    {
+        $plan = $this->plan(['faq' => self::faq()], self::TOP_LEVEL);
+
+        self::assertFalse($plan->refused(), implode("\n", array_map(static fn (PlanEntry $e): string => $e->line(), $plan->entries)));
+        self::assertSame(PlanEntry::REUSE, self::action($plan, 'field.storage.paragraph.field_wrapper_id'));
+        self::assertNull($plan->entry('field.field.paragraph.faq_item.field_wrapper_id'));
+
+        $instance = self::data($plan, 'field.field.paragraph.faq.field_wrapper_id');
+        self::assertSame(PlanEntry::CREATE, self::action($plan, 'field.field.paragraph.faq.field_wrapper_id'));
+        self::assertSame('cs', $instance['langcode']);
+        self::assertSame('ID', $instance['label']);
+        self::assertSame('Creates an HTML anchor', $instance['description']);
+        self::assertFalse($instance['required']);
+        self::assertFalse($instance['translatable']);
+        self::assertSame('string', $instance['field_type']);
+        self::assertArrayNotHasKey('third_party_settings', $instance, 'same cardinality as the storage: nothing to narrow');
+
+        $form = self::data($plan, 'core.entity_form_display.paragraph.faq.default');
+        self::assertSame('string_textfield', $form['content']['field_wrapper_id']['type']);
+        $group = $form['third_party_settings']['field_group']['group_advanced'];
+        self::assertSame(['field_wrapper_id'], $group['children']);
+        self::assertSame('Advanced', $group['label']);
+        self::assertTrue($group['format_settings']['open']);
+        self::assertSame($form['content']['field_wrapper_id']['weight'], $group['weight']);
+        self::assertArrayNotHasKey('field_wrapper_id', self::data($plan, 'core.entity_form_display.paragraph.faq_item.default')['content']);
+
+        // view_display is content (the default), yet a top-level field is hidden.
+        $view = self::data($plan, 'core.entity_view_display.paragraph.faq.default');
+        self::assertArrayHasKey('field_title', $view['content']);
+        self::assertArrayNotHasKey('field_wrapper_id', $view['content']);
+        self::assertTrue($view['hidden']['field_wrapper_id']);
+        self::assertContains('field.field.paragraph.faq.field_wrapper_id', $view['dependencies']['config']);
+    }
+
+    #[Test]
+    public function without_a_form_group_the_top_level_field_sits_at_the_top_level_of_the_form(): void
+    {
+        $plan = $this->plan(['faq' => self::faq()], ['top_level_fields' => self::TOP_LEVEL['top_level_fields']]);
+
+        $form = self::data($plan, 'core.entity_form_display.paragraph.faq.default');
+        self::assertSame('string_textfield', $form['content']['field_wrapper_id']['type']);
+        self::assertArrayNotHasKey('third_party_settings', $form);
+    }
+
+    #[Test]
+    public function a_top_level_field_without_storage_is_refused_by_name(): void
+    {
+        $plan = $this->plan(['faq' => self::faq()], ['top_level_fields' => [
+            'field_wrapper_id' => ['label' => 'ID'],
+            'field_wrapper_classes' => ['label' => 'CSS classes'],
+        ]]);
+
+        self::assertTrue($plan->refused());
+        self::assertSame(PlanEntry::REFUSE, self::action($plan, 'field.storage.paragraph.field_wrapper_classes'));
+        self::assertSame(
+            ['drupal.top_level_fields lists field_wrapper_classes, and the export has no storage for it (new top-level paragraph type(s) faq need it) — create the storage in Drupal first; the kit never creates it'],
+            $plan->entry('field.storage.paragraph.field_wrapper_classes')?->reasons,
+        );
+        self::assertNull($plan->entry('field.field.paragraph.faq.field_wrapper_classes'));
+    }
+
+    #[Test]
+    public function an_existing_bundle_never_gets_a_top_level_field(): void
+    {
+        // `content` exists in the export without field_wrapper_id: the lint reports it, the generator leaves it.
+        $plan = $this->plan(['content' => $this->golden('content'), 'quote-image' => $this->golden('quote-image')], self::TOP_LEVEL);
+
+        self::assertNull($plan->entry('field.field.paragraph.content.field_wrapper_id'));
+        self::assertNull($plan->entry('field.field.paragraph.html.field_wrapper_id'));
+        self::assertNull($plan->entry('field.storage.paragraph.field_wrapper_id'));
+        self::assertSame([], array_values(array_filter(
+            $plan->changedNames(),
+            static fn (string $name): bool => str_contains($name, 'field_wrapper_id') || str_contains($name, 'entity_form_display'),
+        )));
+    }
+
+    #[Test]
+    public function a_definition_that_declares_a_top_level_field_keeps_its_own(): void
+    {
+        $definition = self::faq();
+        $definition['fields']['wrapper_id'] = ['type' => 'text', 'label' => 'Anchor', 'required' => true];
+
+        $plan = $this->plan(['faq' => $definition], self::TOP_LEVEL);
+
+        $instance = self::data($plan, 'field.field.paragraph.faq.field_wrapper_id');
+        self::assertSame('Anchor', $instance['label']);
+        self::assertTrue($instance['required']);
+        self::assertArrayNotHasKey('third_party_settings', self::data($plan, 'core.entity_form_display.paragraph.faq.default'));
+    }
+
+    #[Test]
+    public function a_bundle_that_is_both_a_component_and_a_layout_gets_the_top_level_fields_in_either_order(): void
+    {
+        $layout = ['label' => 'Hero', 'fields' => ['title' => ['type' => 'text', 'label' => 'Title']]];
+        $sections = ['name' => 'Sections', 'category' => 'Block', 'drupal' => '/admin/structure/paragraphs_type/sections/fields', 'fields' => [
+            'items' => ['type' => 'flexible_content', 'label' => 'Items', 'layouts' => ['hero' => $layout]],
+        ]];
+        $hero = ['name' => 'Hero banner', 'category' => 'Block', 'drupal' => '/admin/structure/paragraphs_type/hero/fields', 'fields' => $layout['fields']];
+
+        foreach ([['sections' => $sections, 'hero' => $hero], ['hero' => $hero, 'sections' => $sections]] as $definitions) {
+            $plan = $this->plan($definitions, self::TOP_LEVEL);
+            self::assertFalse($plan->refused(), implode("\n", array_map(static fn (PlanEntry $e): string => $e->line(), $plan->entries)));
+            self::assertSame(PlanEntry::CREATE, self::action($plan, 'field.field.paragraph.hero.field_wrapper_id'));
+            self::assertSame(PlanEntry::CREATE, self::action($plan, 'field.field.paragraph.sections.field_wrapper_id'));
+        }
+    }
+
+    #[Test]
+    public function a_generated_top_level_bundle_is_lint_clean_with_the_same_settings(): void
+    {
+        $config = self::emptyDir();
+        foreach (glob(self::FIXTURES . '/config/*.yml') ?: [] as $file) {
+            copy($file, $config . '/' . basename($file));
+        }
+        $plan = $this->plan(['faq' => self::faq()], self::TOP_LEVEL, $config);
+        (new DrupalConfigWriter())->write($plan, new ConfigStore($config));
+
+        $base = Yaml::parseFile(self::FIXTURES . '/definition-kit.yaml');
+        self::assertIsArray($base);
+        $settings = DrupalSettings::fromArray(array_replace((array) $base['drupal'], self::TOP_LEVEL));
+        $result = (new DrupalDriftLinter(DrupalConfig::fromDirectory($config), $settings))->lint(self::faq(), 'faq');
+
+        self::assertSame(DrupalDriftResult::OK, $result->status, implode("\n", $result->findings));
     }
 }

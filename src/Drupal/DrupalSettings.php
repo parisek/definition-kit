@@ -32,7 +32,20 @@ use Symfony\Component\Yaml\Yaml;
  *   field_config_cardinality: true # an instance may narrow its storage's cardinality (contrib module)
  *   baseline: drupal-baseline.yaml # merged over schemas/drupal-defaults-baseline.yaml, relative to this file
  *   type_map: drupal-types.yaml    # merged over schemas/drupal-type-map.yaml, relative to this file
+ *   top_level_fields:              # fields every NEW top-level paragraph type gets (storage must exist)
+ *     field_wrapper_id: {label: ID, description: 'Creates an HTML anchor'}
+ *   top_level_form_group:          # optional field_group for them on the new form display
+ *     name: group_advanced
+ *     label: Advanced
+ *     open: false
  * ```
+ *
+ * `top_level_fields` also counts as `ignore_fields` for the definition
+ * comparison, so a definition never declares them. `fields-lint-drupal`
+ * reports a top-level paragraph type that lacks one. Top-level means what
+ * the generator and the lint already use: a bundle the component itself
+ * resolves to ({@see BundleResolver}), never a nested `list`, `object` or
+ * layout target.
  *
  * `type_map` serves the migration, the lint and the generator alike: a
  * project maps a contrib field type the kit does not know without a kit
@@ -66,7 +79,11 @@ final class DrupalSettings
         'field_config_cardinality',
         'baseline',
         'type_map',
+        'top_level_fields',
+        'top_level_form_group',
     ];
+
+    private const MACHINE_NAME = '/^[a-z][a-z0-9_]*$/';
 
     /**
      * @param array<string,string> $bundleAliases bundle => component
@@ -76,6 +93,8 @@ final class DrupalSettings
      * @param list<string> $hostFields config names of fields that host top-level paragraph types
      * @param string|null $baseline absolute path of the project baseline file
      * @param string|null $typeMap absolute path of the project type map overlay
+     * @param array<string,array{label: string, description: string}> $topLevelFields field machine name => instance text
+     * @param array{name: string, label: string, open: bool}|null $topLevelFormGroup
      */
     public function __construct(
         public readonly string $fieldNaming = self::NAMING_GENERIC,
@@ -92,6 +111,8 @@ final class DrupalSettings
         public readonly bool $fieldConfigCardinality = false,
         public readonly ?string $baseline = null,
         public readonly ?string $typeMap = null,
+        public readonly array $topLevelFields = [],
+        public readonly ?array $topLevelFormGroup = null,
     ) {
         $where = null !== $path ? " in {$path}" : '';
         if (!in_array($fieldNaming, [self::NAMING_GENERIC, self::NAMING_PREFIXED], true)) {
@@ -193,7 +214,83 @@ final class DrupalSettings
             fieldConfigCardinality: self::optionalBool($section, 'field_config_cardinality', $where) ?? false,
             baseline: $baseline,
             typeMap: $typeMap,
+            topLevelFields: self::topLevelFields($section['top_level_fields'] ?? null, $where),
+            topLevelFormGroup: self::topLevelFormGroup($section, $where),
         );
+    }
+
+    /** @return array<string,array{label: string, description: string}> */
+    private static function topLevelFields(mixed $value, string $where): array
+    {
+        if (null === $value) {
+            return [];
+        }
+        if (!is_array($value) || (array_is_list($value) && [] !== $value)) {
+            throw new \RuntimeException("drupal.top_level_fields{$where} must be a map of field name => {label, description}.");
+        }
+        $fields = [];
+        foreach ($value as $name => $entry) {
+            $name = (string) $name;
+            $at = "drupal.top_level_fields.{$name}{$where}";
+            if (1 !== preg_match(self::MACHINE_NAME, $name)) {
+                throw new \RuntimeException("drupal.top_level_fields{$where}: '{$name}' is not a field machine name.");
+            }
+            if (!is_array($entry) || array_is_list($entry)) {
+                throw new \RuntimeException("{$at} must be a map with label and description.");
+            }
+            $unknown = array_diff(array_map('strval', array_keys($entry)), ['label', 'description']);
+            if ([] !== $unknown) {
+                throw new \RuntimeException("Unknown key(s) in {$at}: " . implode(', ', $unknown) . ' — expected: label, description.');
+            }
+            $label = $entry['label'] ?? null;
+            if (!is_string($label) || '' === trim($label)) {
+                throw new \RuntimeException("{$at}: label must be a non-empty string.");
+            }
+            $description = $entry['description'] ?? '';
+            if (!is_string($description)) {
+                throw new \RuntimeException("{$at}: description must be a string.");
+            }
+            $fields[$name] = ['label' => $label, 'description' => $description];
+        }
+
+        return $fields;
+    }
+
+    /**
+     * @param array<mixed> $section
+     * @return array{name: string, label: string, open: bool}|null
+     */
+    private static function topLevelFormGroup(array $section, string $where): ?array
+    {
+        $value = $section['top_level_form_group'] ?? null;
+        if (null === $value) {
+            return null;
+        }
+        $at = "drupal.top_level_form_group{$where}";
+        if (!is_array($value) || array_is_list($value)) {
+            throw new \RuntimeException("{$at} must be a map with name, label and open.");
+        }
+        $unknown = array_diff(array_map('strval', array_keys($value)), ['name', 'label', 'open']);
+        if ([] !== $unknown) {
+            throw new \RuntimeException("Unknown key(s) in {$at}: " . implode(', ', $unknown) . ' — expected: name, label, open.');
+        }
+        if ([] === ($section['top_level_fields'] ?? [])) {
+            throw new \RuntimeException("{$at} needs drupal.top_level_fields: the group holds those fields.");
+        }
+        $name = $value['name'] ?? null;
+        if (!is_string($name) || 1 !== preg_match(self::MACHINE_NAME, $name)) {
+            throw new \RuntimeException("{$at}: name must be a field_group machine name.");
+        }
+        $label = $value['label'] ?? null;
+        if (!is_string($label) || '' === trim($label)) {
+            throw new \RuntimeException("{$at}: label must be a non-empty string.");
+        }
+        $open = $value['open'] ?? false;
+        if (!is_bool($open)) {
+            throw new \RuntimeException("{$at}: open must be true or false.");
+        }
+
+        return ['name' => $name, 'label' => $label, 'open' => $open];
     }
 
     private static function relativeToFile(?string $file, ?string $settingsPath): ?string
@@ -230,9 +327,13 @@ final class DrupalSettings
         return $value;
     }
 
+    /**
+     * True for `ignore_fields` and for `top_level_fields`: the definition
+     * comparison and the migration skip both.
+     */
     public function ignores(string $fieldName): bool
     {
-        return in_array($fieldName, $this->ignoreFields, true);
+        return in_array($fieldName, $this->ignoreFields, true) || isset($this->topLevelFields[$fieldName]);
     }
 
     /**

@@ -29,7 +29,11 @@ use Parisek\DefinitionKit\Drupal\DrupalTypeMap;
  *   - a new field joins the form display (and the view display, in the
  *     region `drupal.view_display` names); an existing entry stays as it is;
  *   - displays, groups and language settings are created with a new bundle
- *     only.
+ *     only;
+ *   - a new top-level bundle gets an instance of each `drupal.top_level_fields`
+ *     entry on its existing storage (never a new storage), in the optional
+ *     `drupal.top_level_form_group`, hidden on the view display. An existing
+ *     bundle gets nothing; `fields-lint-drupal` reports what it lacks.
  */
 final class DrupalConfigPlanner
 {
@@ -84,6 +88,9 @@ final class DrupalConfigPlanner
         foreach ($specs as $spec) {
             $this->paragraphType($spec);
         }
+        // After dedupe(): a bundle reached as a component and as a layout
+        // compares its definition fields only.
+        $specs = $this->withTopLevelFields($specs);
         foreach ($byStorage as $machine => $fields) {
             $this->storage($machine, $fields);
         }
@@ -98,6 +105,106 @@ final class DrupalConfigPlanner
         }
 
         return $this->build();
+    }
+
+    // ------------------------------------------------------- top-level fields
+
+    /**
+     * Add the `drupal.top_level_fields` instances to each top-level bundle
+     * this plan creates. The storage must exist: the kit never creates it,
+     * so a missing one is refused, named by the field.
+     *
+     * @param list<BundleSpec> $specs
+     * @return list<BundleSpec>
+     */
+    private function withTopLevelFields(array $specs): array
+    {
+        $fields = $this->settings->topLevelFields;
+        if ([] === $fields) {
+            return $specs;
+        }
+        $group = $this->settings->topLevelFormGroup;
+        /** @var array<string,list<string>> $missing field => bundles that need it */
+        $missing = [];
+        foreach ($specs as $i => $spec) {
+            if (!$spec->topLevel || !isset($this->createdBundles[$spec->bundle])) {
+                continue;
+            }
+            $declared = array_map(static fn (FieldSpec $f): string => $f->machine, $spec->fields);
+            $added = [];
+            foreach ($fields as $machine => $text) {
+                if (in_array($machine, $declared, true)) {
+                    continue; // the definition declares it: the definition wins
+                }
+                $storage = $this->load("field.storage.paragraph.{$machine}");
+                if (null === $storage) {
+                    $missing[$machine][] = $spec->bundle;
+                    continue;
+                }
+                $type = (string) ($storage['type'] ?? '');
+                if (!in_array($type, $this->types->storageTypes(), true)) {
+                    $this->refuse("field.storage.paragraph.{$machine}", "drupal.top_level_fields lists {$machine}, a {$type} storage the type map does not know — map it in drupal.type_map");
+                    continue;
+                }
+                $cardinality = (int) ($storage['cardinality'] ?? 1);
+                $this->storages[$machine] = ['type' => $type, 'cardinality' => $cardinality];
+                $added[] = new FieldSpec(
+                    bundle: $spec->bundle,
+                    machine: $machine,
+                    path: $machine,
+                    accepted: [$type],
+                    storagePinned: true,
+                    label: $text['label'],
+                    description: $text['description'],
+                    required: false,
+                    translatable: false,
+                    cardinality: $cardinality,
+                    targetType: null,
+                    targetBundles: null,
+                    allowedValues: null,
+                    linkUrlOnly: null,
+                    mediaKind: null,
+                    widget: null,
+                    formatter: null,
+                    groups: null !== $group ? [$group['name']] : [],
+                    topLevelField: true,
+                );
+            }
+            if ([] === $added) {
+                continue;
+            }
+            $groups = $spec->groups;
+            if (null !== $group) {
+                $children = $groups[$group['name']]['children'] ?? [];
+                foreach ($added as $field) {
+                    $children[] = $field->machine;
+                }
+                $groups[$group['name']] = [
+                    'label' => $groups[$group['name']]['label'] ?? $group['label'],
+                    'parent' => $groups[$group['name']]['parent'] ?? '',
+                    'children' => $children,
+                ];
+            }
+            $specs[$i] = new BundleSpec(
+                $spec->bundle,
+                $spec->component,
+                $spec->label,
+                $spec->description,
+                $spec->ownsText,
+                $spec->topLevel,
+                [...$spec->fields, ...$added],
+                $groups,
+            );
+        }
+        foreach ($missing as $machine => $bundles) {
+            $this->refuse("field.storage.paragraph.{$machine}", sprintf(
+                'drupal.top_level_fields lists %s, and the export has no storage for it (new top-level paragraph type(s) %s need it) — create the storage in Drupal first; the kit never creates it',
+                $machine,
+                implode(', ', $bundles),
+            ));
+        }
+
+        return $specs;
     }
 
     // ---------------------------------------------------------------- bundles
@@ -821,6 +928,10 @@ final class DrupalConfigPlanner
             $groups = [];
             foreach ($spec->groups as $group => $info) {
                 $children = array_values(array_filter($info['children'], static fn (string $c): bool => isset($weights[$c]) || isset($spec->groups[$c])));
+                $formatSettings = self::map($groupBase['format_settings'] ?? []);
+                if ($group === ($this->settings->topLevelFormGroup['name'] ?? null)) {
+                    $formatSettings['open'] = $this->settings->topLevelFormGroup['open'];
+                }
                 $groups[$group] = [
                     'children' => $children,
                     'label' => $info['label'],
@@ -828,7 +939,7 @@ final class DrupalConfigPlanner
                     'parent_name' => $info['parent'],
                     'weight' => self::groupWeight($group, $spec->groups, $weights),
                     'format_type' => $groupBase['format_type'] ?? 'details',
-                    'format_settings' => self::map($groupBase['format_settings'] ?? []),
+                    'format_settings' => $formatSettings,
                 ];
             }
             $thirdParty['field_group'] = $groups;
@@ -890,7 +1001,7 @@ final class DrupalConfigPlanner
         $config = [];
         foreach ($fields as $weight => $field) {
             $config[] = "field.field.paragraph.{$spec->bundle}.{$field->machine}";
-            if (DrupalSettings::VIEW_HIDDEN === $this->settings->viewDisplay) {
+            if ($field->topLevelField || DrupalSettings::VIEW_HIDDEN === $this->settings->viewDisplay) {
                 $hidden[$field->machine] = true;
                 continue;
             }
@@ -1083,6 +1194,9 @@ final class DrupalConfigPlanner
 
     private function refuse(string $name, string $reason): void
     {
+        if (in_array($reason, $this->refusals[$name] ?? [], true)) {
+            return;
+        }
         $this->refusals[$name][] = $reason;
     }
 
