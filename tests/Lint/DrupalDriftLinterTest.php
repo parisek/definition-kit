@@ -358,4 +358,17 @@ final class DrupalDriftLinterTest extends TestCase
 
         self::assertSame([], $this->linter($settings)->lint($this->golden('card-list'), 'card-list')->findings);
     }
+
+    #[Test]
+    public function the_migration_skips_a_top_level_field(): void
+    {
+        $settings = new DrupalSettings(topLevelFields: ['field_wrapper_id' => ['label' => 'ID', 'description' => '']]);
+
+        $strict = (new DrupalParagraphReader($this->config(), new DrupalSettings()))->read('card_list');
+        $fields = (new DrupalParagraphReader($this->config(), $settings))->read('card_list');
+
+        // The fixture keeps it in a field_group, so look at the whole tree.
+        self::assertStringContainsString('"wrapper_id"', (string) json_encode($strict));
+        self::assertStringNotContainsString('"wrapper_id"', (string) json_encode($fields));
+    }
 }
